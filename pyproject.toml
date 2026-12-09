@@ -1,0 +1,39 @@
+[build-system]
+# Milestone 5 switches this to scikit-build-core so the C++ block manager builds with the package.
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minivllm"
+version = "0.1.0"
+description = "A from-scratch LLM serving engine: paged KV cache, continuous batching, prefix caching, C++ block manager."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.5",            # needed for scaled_dot_product_attention(enable_gqa=True)
+    "safetensors>=0.4",
+    "huggingface_hub>=0.24",
+    "transformers>=4.45",    # tokenizer + chat template only (and the reference model in tests)
+    "numpy>=1.26",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+include = ["engine*", "server*", "benchmarks*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "slow: loads the real model weights (about 1 GB download on first run)",
+    "mps: requires Apple MPS backend",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
