@@ -9,6 +9,14 @@ runtime:
   device: auto            # auto | mps | cuda | cpu   (auto: cuda > mps > cpu)
   seed: 0
 
+scheduler:
+  batching: sequential    # sequential | static (M3) | continuous (M4)
+
+server:
+  host: 127.0.0.1
+  port: 8000
+  served_model_name: null # name reported by /v1/models; defaults to model.name
+
 logging:
   level: INFO
   json: false             # true -> one JSON object per line (for benchmark runs)

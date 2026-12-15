@@ -7,4 +7,5 @@ build/
 dist/
 *.so
 .DS_Store
-results/raw/
+data/
+*.log

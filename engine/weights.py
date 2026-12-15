@@ -38,14 +38,11 @@ class LoadedModel:
     eos_token_ids: list[int]
 
 
-def download(name: str, revision: str | None = None) -> Path:
-    return Path(
-        snapshot_download(
-            name,
-            revision=revision,
-            allow_patterns=["*.json", "*.safetensors", "*.txt", "tokenizer*"],
-        )
-    )
+def download(name: str, revision: str | None = None, tokenizer_only: bool = False) -> Path:
+    patterns = ["*.json", "*.txt", "tokenizer*"]
+    if not tokenizer_only:
+        patterns.append("*.safetensors")
+    return Path(snapshot_download(name, revision=revision, allow_patterns=patterns))
 
 
 def load_model(

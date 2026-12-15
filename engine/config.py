@@ -30,6 +30,19 @@ class RuntimeConfig:
 
 
 @dataclass
+class SchedulerConfig:
+    # sequential: one request at a time (M2 baseline). static / continuous arrive in M3 / M4.
+    batching: str = "sequential"
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8000
+    served_model_name: str | None = None  # defaults to model.name
+
+
+@dataclass
 class LoggingConfig:
     level: str = "INFO"
     json: bool = False
@@ -39,6 +52,8 @@ class LoggingConfig:
 class EngineConfig:
     model: ModelConfig = field(default_factory=ModelConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    scheduler: SchedulerConfig = field(default_factory=SchedulerConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
 
     @classmethod
