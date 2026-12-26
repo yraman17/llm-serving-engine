@@ -148,3 +148,21 @@ def test_mps_matches_hf_same_dtype(dtype, tokenizer):  # type: ignore[no-untyped
             ours.model, ids, SamplingParams(max_tokens=48, temperature=0), ours.eos_token_ids
         )
         assert got.token_ids == _hf_greedy(hf, ids, 48, ours.eos_token_ids)
+
+
+def test_static_batch_greedy_matches_hf_cpu_fp32(cpu_fp32, hf_cpu_fp32, tokenizer):  # type: ignore[no-untyped-def]
+    """All prompts in one padded static batch: every row must still decode exactly what HF
+    decodes for that prompt alone."""
+    from engine.static import StaticBatchEngine
+
+    prompts = _all_prompts(tokenizer)
+    e = StaticBatchEngine(cpu_fp32.model, cpu_fp32.eos_token_ids, 4096, len(prompts))
+    for i, ids in enumerate(prompts):
+        e.add_request(str(i), ids, SamplingParams(max_tokens=64, temperature=0))
+    got: dict[str, list[int]] = {}
+    while e.has_unfinished():
+        for o in e.step():
+            got.setdefault(o.request_id, []).extend(o.new_token_ids)
+    assert e.stats.steps()[0].num_seqs == len(prompts)  # really one batch
+    for i, ids in enumerate(prompts):
+        assert got[str(i)] == _hf_greedy(hf_cpu_fp32, ids, 64, cpu_fp32.eos_token_ids), i

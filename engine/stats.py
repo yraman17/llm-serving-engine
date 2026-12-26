@@ -32,6 +32,9 @@ class StepStats:
     schedule_s: float
     forward_s: float
     post_s: float
+    # Rows x tokens the model computed beyond num_tokens: right-padding in a batched
+    # prefill, and finished rows that a static batch keeps computing until the batch ends.
+    wasted_tokens: int = 0
 
     @property
     def total_s(self) -> float:
@@ -108,6 +111,7 @@ def _summarize(steps: list[StepStats]) -> dict:
     res: dict = {
         "count": len(steps),
         "tokens": int(sum(s.num_tokens for s in steps)),
+        "wasted_tokens": int(sum(s.wasted_tokens for s in steps)),
         "mean_seqs": float(np.mean([s.num_seqs for s in steps])),
     }
     for phase in ("schedule_s", "forward_s", "post_s", "total_s"):

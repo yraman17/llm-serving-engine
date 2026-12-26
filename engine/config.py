@@ -31,8 +31,10 @@ class RuntimeConfig:
 
 @dataclass
 class SchedulerConfig:
-    # sequential: one request at a time (M2 baseline). static / continuous arrive in M3 / M4.
+    # sequential: one request at a time (M2 baseline). static: fixed batches (M3).
     batching: str = "sequential"
+    # Most requests run together in one batch (static batching).
+    max_batch_size: int = 8
 
 
 @dataclass

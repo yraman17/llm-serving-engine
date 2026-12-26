@@ -4,6 +4,10 @@
         --arrival trace --out results/charts/m2_load_sweep.png
     python -m benchmarks.plot queue --run results/raw/m2_baseline/<run_id> \
         --out results/charts/m2_queue.png
+    python -m benchmarks.plot batch-size --experiment m3_static --out results/charts/m3_batch.png
+
+load-sweep takes several experiments, so one chart can compare engines measured in
+different milestones (e.g. m2_baseline vs. m3_static).
 
 Every chart is drawn straight from the CSVs and carries its own caveat line (request count,
 hardware). Colors follow the engine, not its rank: each label has a fixed slot, so a label
@@ -69,12 +73,22 @@ def _caveat(rows: list[dict]) -> str:
     )
 
 
-def load_sweep(experiment: str, source: str, arrival: str, out: Path) -> None:
-    rows = [r for r in _read_rows(experiment) if r["source"] == source and r["arrival"] == arrival]
+def load_sweep(
+    experiments: list[str],
+    source: str,
+    arrival: str,
+    out: Path,
+    labels_filter: list[str] | None = None,
+) -> None:
+    rows = []
+    for exp in experiments:
+        for r in _read_rows(exp):
+            wanted = labels_filter is None or r["label"] in labels_filter
+            if r["source"] == source and r["arrival"] == arrival and wanted:
+                r["_experiment"] = exp
+                rows.append(r)
     if not rows:
         raise SystemExit("no matching rows")
-    for r in rows:
-        r["_experiment"] = experiment
     labels = [lb for lb in LABEL_ORDER if any(r["label"] == lb for r in rows)]
     labels += sorted({r["label"] for r in rows} - set(labels))
 
@@ -154,6 +168,86 @@ def load_sweep(experiment: str, source: str, arrival: str, out: Path) -> None:
     print(f"wrote {out}")
 
 
+def batch_size(experiment: str, out: Path) -> None:
+    """Burst runs at different static batch sizes: what batching buys, and what it costs."""
+    rows = [
+        r
+        for r in _read_rows(experiment)
+        if r["arrival"] == "burst" and r["label"].startswith("static-b")
+    ]
+    if not rows:
+        raise SystemExit("no static-b* burst rows")
+    for r in rows:
+        r["_experiment"] = experiment
+    rows.sort(key=lambda r: int(r["label"].removeprefix("static-b")))
+    bs = [int(r["label"].removeprefix("static-b")) for r in rows]
+    c = color_for("static")
+
+    def waste(r: dict) -> float:
+        tot = wasted = 0.0
+        for kind in ("prefill", "decode"):
+            tot += (_f(r, f"server_{kind}_tokens") or 0) + (
+                _f(r, f"server_{kind}_wasted_tokens") or 0
+            )
+            wasted += _f(r, f"server_{kind}_wasted_tokens") or 0
+        return 100 * wasted / tot if tot else 0.0
+
+    panels = [
+        ("Output tokens/s", [_f(r, "output_tput") for r in rows]),
+        ("Decode step time (ms, mean)", [_f(r, "server_decode_forward_s_mean_ms") for r in rows]),
+        ("Tokens computed then discarded (%)", [waste(r) for r in rows]),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(12, 3.6))
+    for ax, (title, ys) in zip(axes, panels, strict=True):
+        _style(ax)
+        ax.plot(
+            bs,
+            ys,
+            "-",
+            color=c,
+            linewidth=2,
+            marker="o",
+            markersize=6,
+            markeredgecolor="white",
+            markeredgewidth=1.5,
+        )
+        for x, y in zip(bs, ys, strict=True):
+            if y is not None:
+                ax.annotate(
+                    f"{y:.0f}" if y >= 10 else f"{y:.1f}",
+                    (x, y),
+                    xytext=(0, 7),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=8,
+                    color=TEXT_2,
+                )
+        ax.set_xscale("log", base=2)
+        ax.set_xticks(bs, [str(b) for b in bs])
+        ax.set_title(title, fontsize=10, color=TEXT, loc="left")
+        ax.set_xlabel("max_batch_size")
+        ax.set_ylim(bottom=0)
+    s = rows[0]
+    fig.suptitle(
+        f"Static batching vs. batch size ({s['source']}, all {s['num_ok']} requests at once)",
+        x=0.01,
+        ha="left",
+        fontsize=11,
+        color=TEXT,
+    )
+    fig.text(
+        0.01,
+        0.01,
+        _caveat(rows) + " · decode step = forward + sampling, server-side",
+        fontsize=8,
+        color=TEXT_2,
+    )
+    fig.tight_layout(rect=(0, 0.04, 1, 0.93))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150)
+    print(f"wrote {out}")
+
+
 def queue(run_dir: Path, out: Path) -> None:
     meta = json.loads((run_dir / "meta.json").read_text())
     with open(run_dir / "timeseries.csv", newline="") as f:
@@ -210,16 +304,22 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("load-sweep")
-    a.add_argument("--experiment", required=True)
+    a.add_argument("--experiment", nargs="+", required=True)
+    a.add_argument("--labels", nargs="+", help="only these engine labels")
     a.add_argument("--source", required=True)
     a.add_argument("--arrival", required=True)
     a.add_argument("--out", type=Path, required=True)
+    b = sub.add_parser("batch-size")
+    b.add_argument("--experiment", required=True)
+    b.add_argument("--out", type=Path, required=True)
     q = sub.add_parser("queue")
     q.add_argument("--run", type=Path, required=True)
     q.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if args.cmd == "load-sweep":
-        load_sweep(args.experiment, args.source, args.arrival, args.out)
+        load_sweep(args.experiment, args.source, args.arrival, args.out, args.labels)
+    elif args.cmd == "batch-size":
+        batch_size(args.experiment, args.out)
     else:
         queue(args.run, args.out)
 

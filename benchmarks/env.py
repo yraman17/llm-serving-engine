@@ -27,6 +27,26 @@ def _version(pkg: str) -> str | None:
         return None
 
 
+def power_source() -> str | None:
+    """'AC', 'battery', or None if unknown (non-macOS). On battery, macOS throttles the
+    GPU: a decode step measured 19.6 ms on battery vs. ~8.4 ms on AC for the same run."""
+    if sys.platform != "darwin":
+        return None
+    batt = _run(["pmset", "-g", "batt"]) or ""
+    return "AC" if "AC Power" in batt else "battery" if "Battery Power" in batt else None
+
+
+class OnBatteryError(RuntimeError):
+    pass
+
+
+def require_ac(allow_battery: bool = False) -> None:
+    if power_source() == "battery" and not allow_battery:
+        raise OnBatteryError(
+            "running on battery: results would be throttled. Plug in, or pass --allow-battery."
+        )
+
+
 def collect_env() -> dict:
     env: dict = {
         "platform": platform.platform(),
@@ -43,10 +63,7 @@ def collect_env() -> dict:
         mem = _run(["sysctl", "-n", "hw.memsize"])
         env["memory_bytes"] = int(mem) if mem else None
         # Thermals and power policy change results on laptops, so record them.
-        batt = _run(["pmset", "-g", "batt"]) or ""
-        env["power_source"] = (
-            "AC" if "AC Power" in batt else "battery" if "Battery Power" in batt else None
-        )
+        env["power_source"] = power_source()
         lpm = _run(["pmset", "-g"]) or ""
         env["low_power_mode"] = next(
             (line.split()[-1] == "1" for line in lpm.splitlines() if "lowpowermode" in line),

@@ -9,8 +9,8 @@ A serving engine is driven by a loop that calls step() repeatedly:
 
 Each step() makes one scheduling decision (which sequences run, prefill or decode), runs one
 forward pass, samples, and returns a RequestOutput for every sequence that produced a token.
-Sequential (this milestone), static batching (M3) and continuous batching (M4) differ *only*
-in that scheduling decision, so the server, the async wrapper and the benchmarks are shared.
+Sequential (M2), static batching (M3) and continuous batching (M4) differ *only* in that
+scheduling decision, so the server, the async wrapper and the benchmarks are shared.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ import torch
 
 from engine.model import CausalLM
 from engine.sampler import SamplingParams, make_generator
-from engine.sequence import Sequence
+from engine.sequence import Sequence, SequenceStatus, check_stop
 from engine.stats import StatsCollector
 
 
@@ -125,6 +125,29 @@ class Engine(abc.ABC):
     def num_running(self) -> int: ...
 
     # ---- helpers --------------------------------------------------------------------------
+
+    def _append_token(self, seq: Sequence, token_id: int, now: float) -> list[int]:
+        """Record a freshly sampled token. Returns the tokens to stream (empty for a stop
+        token, which carries no text). Marks the sequence finished if it should stop; the
+        caller frees its memory."""
+        if seq.first_token_time is None:
+            seq.first_token_time = now
+        reason = check_stop(seq, token_id, self.eos_token_ids, self.max_model_len)
+        new_tokens: list[int] = []
+        if reason != "stop":
+            seq.output_token_ids.append(token_id)
+            new_tokens = [token_id]
+        if reason is not None:
+            self._mark_finished(seq, reason, now)
+        return new_tokens
+
+    def _mark_finished(self, seq: Sequence, reason: str, now: float | None = None) -> None:
+        seq.status, seq.finish_reason = SequenceStatus.FINISHED, reason
+        seq.finish_time = time.perf_counter() if now is None else now
+        if reason == "abort":
+            self.stats.num_aborted += 1
+        else:
+            self.stats.num_finished += 1
 
     @staticmethod
     def make_output(seq: Sequence, new_token_ids: list[int]) -> RequestOutput:

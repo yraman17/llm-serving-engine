@@ -106,3 +106,95 @@ Per decode step (engine-measured mean, all rows): schedule 0.386–0.424 ms, for
   2.2 to 5.9 (an interactive session was active on the machine).
 
 **Reproduce:** `make bench-m2 && make charts-m2` (about 25 minutes).
+
+## Milestone 3: static batching
+
+When idle, the engine takes up to `max_batch_size` waiting requests (FIFO), prefills them in one
+right-padded forward pass, then decodes them together until every one has finished
+(`scheduler.batching: static`). Membership is fixed: nobody joins a running batch, and a finished
+row stays in the batch (computed, then discarded) until the slowest member finishes. Same model,
+hardware, workload window and seed as Milestone 2; 100 requests per row; all runs on AC power.
+
+**Batch size sweep** (all 100 requests queued at t=0):
+
+| max_batch_size | achieved req/s | output tok/s | TTFT p50 (ms) | TPOT p50 (ms) | decode step (ms) | live rows per decode step | tokens computed then discarded | peak KV reserved / used (MiB) | load avg |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 0.480 | 102.9 | 97,652 | 9.33 | 8.97 | 1.00 | 0% | 46 / 45 | 4.5–5.9 |
+| 2 | 0.508 | 108.9 | 94,961 | 12.79 | 12.39 | 1.48 | 31% | 91 / 58 | 3.4–4.8 |
+| 4 | 0.619 | 132.6 | 68,335 | 14.05 | 14.15 | 2.15 | 47% | 182 / 91 | 4.7–3.6 |
+| 8 | 0.847 | 181.6 | 52,341 | 16.81 | 15.20 | 3.52 | 59% | 364 / 136 | 3.6–3.6 |
+| 16 | 0.988 | 211.8 | 51,973 | 23.50 | 21.38 | 6.85 | 64% | 728 / 267 | 3.9–3.9 |
+| 32 | 0.855 | 183.3 | 49,416 | 45.10 | 32.54 | 9.61 | 70% | 1,456 / 448 | 3.8–4.0 |
+
+"Decode step" is the engine-measured mean of forward pass plus sampling. "Tokens computed then
+discarded" is prompt padding plus finished rows, as a share of all token positions the model
+computed (prefill and decode).
+
+![batch size sweep](../results/charts/m3_batch_size.png)
+
+**Load sweep** at `max_batch_size = 8`, compared with the Milestone 2 sequential engine:
+
+| arrivals | offered req/s | achieved req/s | output tok/s | TTFT p50 (ms) | TTFT p99 (ms) | TPOT p50 (ms) | TPOT p99 (ms) | E2E p99 (ms) | max in flight | live rows per decode step |
+|---|---|---|---|---|---|---|---|---|---|---|
+| trace | 0.15 | 0.151 | 32.3 | 249 | 4,479 | 9.43 | 13.84 | 8,589 | 4 | 1.07 |
+| trace | 0.30 | 0.299 | 64.1 | 492 | 6,331 | 9.39 | 13.06 | 8,987 | 7 | 1.22 |
+| trace | 0.45 | 0.443 | 94.9 | 1,112 | 7,193 | 11.79 | 15.75 | 10,567 | 9 | 1.44 |
+| trace | 0.60 | 0.584 | 125.2 | 1,869 | 8,370 | 12.68 | 15.45 | 11,860 | 11 | 1.74 |
+| trace | 0.90 | 0.815 | 174.8 | 5,754 | 12,897 | 14.22 | 16.81 | 17,321 | 17 | 2.82 |
+| trace | 1.20 | 0.746 | 159.9 | 23,323 | 47,604 | 18.87 | 22.71 | 52,099 | 41 | 3.58 |
+| gamma, CV = 4 | 0.30 | 0.322 | 69.0 | 5,207 | 23,621 | 14.79 | 16.56 | 27,751 | 26 | 2.16 |
+
+![sequential vs static](../results/charts/m3_load_sweep.png)
+
+**Reading the results**
+
+* **Batching raises capacity.** With all requests queued, throughput rises from 0.480 req/s at
+  batch size 1 to 0.988 req/s at 16. Under the trace, the static engine keeps up with 0.6 req/s
+  (0.584 achieved), where the sequential engine saturated at 0.500. Its median TTFT at 0.6 req/s
+  is 1,869 ms against 18,360 ms for sequential, because the queue drains several requests at a
+  time.
+* **Each token gets slower.** Every step does work for every row, so TPOT p50 grows from 8.5–8.8 ms
+  (sequential) to 12.7 ms at 0.6 req/s and 18.9 ms at 1.2 req/s. Batching trades
+  per-request speed for total throughput.
+* **Most of the batch is wasted.** At batch size 8, a decode step averaged 3.52 live rows out
+  of 8, and 59% of all computed token positions were padding or finished rows. At 32, 70% were,
+  and throughput fell below batch size 16. The longer a batch runs, the more of its rows have
+  already finished. Prompt padding is the larger share (padding every prompt to the longest).
+* **Memory is reserved for the longest row.** Every row gets a slab as long as the batch's
+  longest prompt + max_tokens. At batch size 8, peak reserved KV was 364 MiB while peak used was
+  136 MiB.
+* **Low load gains little.** At 0.15 req/s, batches average 1.07 live rows: there's rarely
+  more than one request waiting when a batch starts, so static ≈ sequential. Bursty arrivals
+  fill batches better (2.16 live rows) but still give a 5.2 s median TTFT.
+* **Batching is not free on this GPU.** Going from 1 to 2 rows raised the decode step from 8.97
+  to 12.39 ms (38%), far more than the "weights are read once" argument predicts; from 2 to 8
+  rows it rose only to 15.20 ms. The jump at 2 is not yet explained; a likely candidate is
+  PyTorch MPS using a different matrix-multiply kernel for one row than for several. Profiling
+  is milestone 7.
+* **Batch size 1 is the sequential schedule** (a test checks identical steps and tokens), but
+  measured 0.480 req/s against 0.525 for sequential in Milestone 2. An interleaved in-process
+  A/B on one 1,000-token prompt, 6 runs each, gave a mean decode forward time of 8.40–9.09 ms
+  for sequential vs 8.57–9.15 ms for static batch size 1: overlapping ranges, means about 0.2 ms
+  apart. Most of the gap is attributed to the busier machine during that run (load average
+  4.5–5.9).
+
+**Correctness under batching.** On CPU fp32, a static batch of six real prompts decodes exactly
+the Hugging Face greedy output for every prompt (`test_static_batch_greedy_matches_hf_cpu_fp32`).
+On MPS bf16, batched and unbatched greedy output diverged for 2 of 6 prompts, at tokens 11 and
+59. At both points the top two logits were exactly tied in bf16 (" second" vs " third",
+" techniques" vs " mechanisms"). A different batch shape changes the reduction order in the
+kernels, so the tie breaks differently. Benchmarks force output lengths with `ignore_eos`, so the
+measured work is unaffected.
+
+**Caveats**
+
+* At 1.2 req/s the static engine achieved 0.746 req/s, below its 0.815 at 0.9 req/s and 0.847 in
+  the burst run, with similar batch occupancy (3.58 vs 3.52 live rows). We have not isolated why;
+  with 100 requests per point, the start-up and drain of a run are a sizeable share of it.
+* Two runs of the first sweep (batch size 1 and gamma arrivals) happened partly on battery and
+  were throttled (decode step 19.6 ms vs about 9 ms). They were discarded and rerun on AC. The
+  benchmark now refuses to start on battery unless `--allow-battery` is passed, and records the
+  power source at the start and end of each run.
+* Load average during these runs ranged from 2.6 to 5.9.
+
+**Reproduce:** `make bench-m3 && make charts-m3` (about 45 minutes).

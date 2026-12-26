@@ -26,7 +26,7 @@ from pathlib import Path
 
 import httpx
 
-from benchmarks.env import collect_env
+from benchmarks.env import collect_env, power_source, require_ac
 from benchmarks.loadgen import poll_metrics, run_load
 from benchmarks.metrics import summarize
 from benchmarks.traces import ensure_trace, sha256
@@ -69,7 +69,10 @@ def run_benchmark(
     extra_body: dict | None = None,
     poll_s: float = 0.25,
     notes: str = "",
+    allow_battery: bool = False,
 ) -> dict:
+    require_ac(allow_battery)
+    power_start = power_source()
     reqs, workload_info = build_workload(spec)
     if spec.source.startswith("trace:"):
         workload_info["trace_sha256"] = sha256(ensure_trace(spec.source.split(":", 1)[1]))
@@ -131,11 +134,14 @@ def run_benchmark(
         **_server_columns(server_metrics),
         "git_sha": meta["env"].get("git_sha"),
         "git_dirty": meta["env"].get("git_dirty"),
-        "power_source": meta["env"].get("power_source"),
+        "power_source_start": power_start,
+        "power_source": meta["env"].get("power_source"),  # at the end of the run
         "loadavg_1m_start": load_start,
         "loadavg_1m_end": load_end,
     }
     _append_summary(RESULTS / f"{experiment}.csv", row)
+    if "battery" in (power_start, row["power_source"]):
+        print(f"WARNING: {label} ran partly on battery; its numbers are likely throttled.")
     return row
 
 
@@ -150,6 +156,9 @@ def _server_columns(m: dict | None) -> dict:
     for kind, s in (m.get("steps") or {}).items():
         if s.get("count"):
             cols[f"server_{kind}_steps"] = s["count"]
+            cols[f"server_{kind}_tokens"] = s.get("tokens")
+            cols[f"server_{kind}_wasted_tokens"] = s.get("wasted_tokens")
+            cols[f"server_{kind}_mean_seqs"] = s.get("mean_seqs")
             for phase in ("schedule_s", "forward_s", "post_s"):
                 cols[f"server_{kind}_{phase}_mean_ms"] = s[phase]["mean"] * 1000
     return cols
@@ -239,6 +248,7 @@ def main() -> None:
     ap.add_argument("--max-model-len", type=int, default=4096)
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--notes", default="")
+    ap.add_argument("--allow-battery", action="store_true", help="run even if unplugged")
     a = ap.parse_args()
 
     spec = WorkloadSpec(
@@ -251,7 +261,15 @@ def main() -> None:
         max_model_len=a.max_model_len,
     )
     t = time.perf_counter()
-    row = run_benchmark(a.url, a.experiment, a.label, spec, warmup=a.warmup, notes=a.notes)
+    row = run_benchmark(
+        a.url,
+        a.experiment,
+        a.label,
+        spec,
+        warmup=a.warmup,
+        notes=a.notes,
+        allow_battery=a.allow_battery,
+    )
     keys = [
         "num_ok",
         "num_failed",

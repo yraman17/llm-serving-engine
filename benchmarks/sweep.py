@@ -19,13 +19,16 @@ from pathlib import Path
 
 import httpx
 
+from benchmarks.env import require_ac
 from benchmarks.run import run_benchmark
 from benchmarks.workloads import WorkloadSpec
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def start_server(config: str, batching: str, port: int, log_path: Path) -> subprocess.Popen:
+def start_server(
+    config: str, batching: str, port: int, log_path: Path, max_batch_size: int | None = None
+) -> subprocess.Popen:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log = open(log_path, "w")  # noqa: SIM115 (lives as long as the server process)
     proc = subprocess.Popen(
@@ -39,6 +42,7 @@ def start_server(config: str, batching: str, port: int, log_path: Path) -> subpr
             batching,
             "--port",
             str(port),
+            *(["--max-batch-size", str(max_batch_size)] if max_batch_size else []),
         ],
         cwd=ROOT,
         stdout=log,
@@ -73,6 +77,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--experiment", required=True)
     ap.add_argument("--batching", default="sequential")
+    ap.add_argument("--max-batch-size", type=int, help="static batching batch size")
     ap.add_argument("--label", help="defaults to --batching")
     ap.add_argument("--config", default="configs/default.yaml")
     ap.add_argument("--port", type=int, default=8100)
@@ -84,18 +89,25 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max-model-len", type=int, default=4096)
     ap.add_argument("--notes", default="")
+    ap.add_argument("--allow-battery", action="store_true", help="run even if unplugged")
     a = ap.parse_args()
 
+    require_ac(a.allow_battery)  # fail before spending minutes loading the model
     label = a.label or a.batching
     log_path = ROOT / "results" / "raw" / a.experiment / f"server-{label}.log"
-    proc = start_server(a.config, a.batching, a.port, log_path)
+    proc = start_server(a.config, a.batching, a.port, log_path, a.max_batch_size)
     try:
         for rate in a.rates:
             spec = WorkloadSpec(
                 a.source, a.num_requests, a.arrival, rate, a.cv, a.seed, a.max_model_len
             )
             row = run_benchmark(
-                f"http://127.0.0.1:{a.port}", a.experiment, label, spec, notes=a.notes
+                f"http://127.0.0.1:{a.port}",
+                a.experiment,
+                label,
+                spec,
+                notes=a.notes,
+                allow_battery=a.allow_battery,
             )
             print(
                 f"rate={rate}: ok={row['num_ok']} req/s={row['request_tput']:.3f} "

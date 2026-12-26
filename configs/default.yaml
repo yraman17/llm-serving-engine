@@ -10,7 +10,8 @@ runtime:
   seed: 0
 
 scheduler:
-  batching: sequential    # sequential | static (M3) | continuous (M4)
+  batching: sequential    # sequential | static | continuous (M4)
+  max_batch_size: 8       # static batching: requests per batch
 
 server:
   host: 127.0.0.1

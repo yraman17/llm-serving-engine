@@ -23,7 +23,7 @@ import torch
 from engine.engine import Engine, RequestOutput
 from engine.kv_cache import ContiguousKVCache
 from engine.sampler import sample
-from engine.sequence import Sequence, SequenceStatus, check_stop
+from engine.sequence import Sequence, SequenceStatus
 from engine.stats import StepStats
 
 
@@ -49,14 +49,13 @@ class SequentialEngine(Engine):
     def abort_request(self, request_id: str) -> RequestOutput | None:
         if self._running is not None and self._running.request_id == request_id:
             seq = self._running
-            self._finish(seq, "abort")
+            self._mark_finished(seq, "abort")
+            self._free()
             return self.make_output(seq, [])
         for seq in self._waiting:
             if seq.request_id == request_id:
                 self._waiting.remove(seq)
-                seq.finish_time = time.perf_counter()
-                seq.status, seq.finish_reason = SequenceStatus.FINISHED, "abort"
-                self.stats.num_aborted += 1
+                self._mark_finished(seq, "abort")
                 return self.make_output(seq, [])
         return None
 
@@ -88,7 +87,9 @@ class SequentialEngine(Engine):
         token_id = int(sample(logits, [seq.params], [seq.generator]).item())  # GPU sync
         t2 = time.perf_counter()
 
-        new_tokens = self._append(seq, token_id, t2)
+        new_tokens = self._append_token(seq, token_id, t2)
+        if seq.is_finished:
+            self._free()
         out = self.make_output(seq, new_tokens)
         self._update_kv_gauges()
         t3 = time.perf_counter()
@@ -109,25 +110,7 @@ class SequentialEngine(Engine):
         self.stats.note_running(1)
         return seq
 
-    def _append(self, seq: Sequence, token_id: int, now: float) -> list[int]:
-        if seq.first_token_time is None:
-            seq.first_token_time = now
-        reason = check_stop(seq, token_id, self.eos_token_ids, self.max_model_len)
-        new_tokens: list[int] = []
-        if reason != "stop":
-            seq.output_token_ids.append(token_id)
-            new_tokens = [token_id]
-        if reason is not None:
-            self._finish(seq, reason, now)
-        return new_tokens
-
-    def _finish(self, seq: Sequence, reason: str, now: float | None = None) -> None:
-        seq.status, seq.finish_reason = SequenceStatus.FINISHED, reason
-        seq.finish_time = time.perf_counter() if now is None else now
-        if reason == "abort":
-            self.stats.num_aborted += 1
-        else:
-            self.stats.num_finished += 1
+    def _free(self) -> None:
         self._running = None
         self._cache = None  # drop the tensors; the allocator reclaims the memory
         self._update_kv_gauges()

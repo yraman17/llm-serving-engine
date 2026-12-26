@@ -25,11 +25,14 @@ def main() -> None:
     ap.add_argument("--host")
     ap.add_argument("--port", type=int)
     ap.add_argument("--batching", help="override scheduler.batching")
+    ap.add_argument("--max-batch-size", type=int, help="override scheduler.max_batch_size")
     a = ap.parse_args()
 
     cfg = EngineConfig.from_yaml(a.config)
     if a.batching:
         cfg.scheduler.batching = a.batching
+    if a.max_batch_size:
+        cfg.scheduler.max_batch_size = a.max_batch_size
     configure_logging(cfg.logging.level, cfg.logging.json)
     torch.manual_seed(cfg.runtime.seed)
 
